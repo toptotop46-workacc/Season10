@@ -23,7 +23,7 @@ function toAxiosProxy (p: ProxyConfig): AxiosProxyConfig {
 
 /**
  * Пул User-Agent'ов для ротации вместе с прокси. Дублирует конвенцию
- * season7/wowmax (каждый модуль держит свой локальный массив), чтобы
+ * wowmax (каждый модуль держит свой локальный массив), чтобы
  * независимо подменять UA без зависимости от private метода ProxyManager.
  */
 const USER_AGENTS: readonly string[] = [

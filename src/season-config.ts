@@ -1,3 +1,5 @@
+import type { SeasonBadgeMintConfig } from './modules/season-badge-mint.js'
+
 /**
  * Единая конфигурация текущего сезона.
  * Смена сезона и порога завершённости — в одном месте.
@@ -16,3 +18,23 @@ export const SIMULATE_BEFORE_SEND = true
 
 /** Строгая симуляция: блокировать транзакции при ошибке симуляции. false = только предупреждение. */
 export const STRICT_SIMULATION = true
+
+/**
+ * Конфигурация активного минта SBT-бейджа предыдущего сезона.
+ *
+ * При наступлении нового сезона достаточно обновить только этот блок:
+ * - `season` — номер сезона (UI таблицы, Excel и логов берётся отсюда)
+ * - `nftContract` — адрес ERC721-контракта бейджа
+ * - `mintPhase1Date` — старт Stage 1 (для 84+ поинтов)
+ * - `mintPhase2Date` — старт Stage 2 (для threshold..83 поинтов)
+ * - `threshold` — минимальный score для eligibility (по умолчанию 80)
+ * - `txLabel` — метка для логов транзакций
+ */
+export const BADGE_MINT_CONFIG: SeasonBadgeMintConfig = {
+  season: 9,
+  nftContract: '0x822ce419cc3298e58B8D61e64981634bBC54338c',
+  mintPhase1Date: new Date('2026-05-13T10:00:00+03:00'), // Stage 1 для 84+
+  mintPhase2Date: new Date('2026-05-27T10:00:00+03:00'), // Stage 2 для 80-83
+  threshold: 80,
+  txLabel: 'SEASON9_BADGE_MINT'
+}

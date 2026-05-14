@@ -6,13 +6,13 @@ import { SoneiumCollector } from './modules/collector.js'
 import { performWalletTopup } from './wallet-topup.js'
 import { GasChecker } from './gas-checker.js'
 import { ProxyManager } from './proxy-manager.js'
-import { performSeason8BadgeMint } from './modules/season8-badge-mint.js'
+import { performSeasonBadgeMint } from './modules/season-badge-mint.js'
 import { performStargateEthDeposit, performStargateEthWithdraw } from './modules/stargate-eth.js'
 import axios from 'axios'
 import ExcelJS from 'exceljs'
 import { existsSync, mkdirSync } from 'fs'
 import { join } from 'path'
-import { CURRENT_SEASON, POINTS_LIMIT_SEASON } from './season-config.js'
+import { CURRENT_SEASON, POINTS_LIMIT_SEASON, BADGE_MINT_CONFIG } from './season-config.js'
 
 /** Конфиг бонусных заданий текущего сезона: один столбец на каждое задание (season 10) */
 const BONUS_QUEST_COLUMNS: Array<{ dappId: string, columns: Array<{ key: string, header: string }> }> = [
@@ -87,10 +87,10 @@ interface BonusDappResponseData {
   error?: string
 }
 
-interface Season8MintResult {
+interface SeasonBadgeMintTableRow {
   walletNumber: number
   address: string
-  season8Points: number | null
+  seasonPoints: number | null
   mintStatus: 'minted' | 'skipped' | 'error' | 'already_has'
   statusText: string
   transactionHash?: string
@@ -159,9 +159,9 @@ export class MenuSystem {
             description: 'Депозит ETH (85–95% баланса) или вывод из Stargate пула'
           },
           {
-            title: 'Минт бейджа за 8 сезон',
-            value: 'season8-mint',
-            description: 'Проверка и минт NFT бейджа за 8 сезон'
+            title: `Минт бейджа за ${BADGE_MINT_CONFIG.season} сезон`,
+            value: 'season-badge-mint',
+            description: `Проверка и минт NFT бейджа за ${BADGE_MINT_CONFIG.season} сезон`
           },
           {
             title: 'Выход',
@@ -188,8 +188,8 @@ export class MenuSystem {
         await this.showStatistics()
       } else if (response['action'] === 'stargate-eth') {
         await this.showStargateEthMenu()
-      } else if (response['action'] === 'season8-mint') {
-        await this.showSeason8MintMenu()
+      } else if (response['action'] === 'season-badge-mint') {
+        await this.showSeasonBadgeMintMenu()
       } else if (response['action'] === 'exit') {
         console.log('\nДо свидания!')
         process.exit(0)
@@ -1804,9 +1804,9 @@ export class MenuSystem {
   /**
    * Показывает меню минта бейджа за 8 сезон
    */
-  private async showSeason8MintMenu (): Promise<void> {
+  private async showSeasonBadgeMintMenu (): Promise<void> {
     try {
-      console.log('\nМИНТ БЕЙДЖА ЗА 8 СЕЗОН')
+      console.log(`\nМИНТ БЕЙДЖА ЗА ${BADGE_MINT_CONFIG.season} СЕЗОН`)
       console.log('='.repeat(80))
 
       // Запрос максимальной цены газа
@@ -1900,7 +1900,7 @@ export class MenuSystem {
       let errorCount = 0
       const startTime = Date.now()
       let previousMintSuccessful = false // Отслеживаем, был ли предыдущий минт успешным
-      const results: Season8MintResult[] = [] // Массив для хранения результатов
+      const results: SeasonBadgeMintTableRow[] = [] // Массив для хранения результатов
 
       for (let i = 0; i < keysWithIndex.length; i++) {
         const { originalIndex, privateKey } = keysWithIndex[i]!
@@ -1914,7 +1914,7 @@ export class MenuSystem {
           console.log('Проверяем цену газа...')
           await gasChecker.waitForGasPriceToDrop()
 
-          const result = await performSeason8BadgeMint(privateKey)
+          const result = await performSeasonBadgeMint(privateKey, BADGE_MINT_CONFIG)
 
           // Сбрасываем флаг перед проверкой результата
           previousMintSuccessful = false
@@ -1958,10 +1958,10 @@ export class MenuSystem {
           }
 
           // Сохраняем результат для таблицы (используем оригинальный индекс из keys.txt)
-          const tableResult: Season8MintResult = {
+          const tableResult: SeasonBadgeMintTableRow = {
             walletNumber: originalIndex + 1,
             address: account.address,
-            season8Points: result.season8Points ?? null,
+            seasonPoints: result.seasonPoints ?? null,
             mintStatus,
             statusText
           }
@@ -1982,7 +1982,7 @@ export class MenuSystem {
           results.push({
             walletNumber: originalIndex + 1,
             address: account.address,
-            season8Points: null,
+            seasonPoints: null,
             mintStatus: 'error',
             statusText: 'Ошибка',
             reason: errorMessage
@@ -2006,7 +2006,7 @@ export class MenuSystem {
       results.sort((a, b) => a.walletNumber - b.walletNumber)
 
       // Показываем таблицу результатов
-      this.showSeason8MintTable(results)
+      this.showSeasonBadgeMintTable(results)
 
       // Предложение экспорта в Excel
       const exportResponse = await prompts({
@@ -2025,7 +2025,7 @@ export class MenuSystem {
       if (exportResponse['value']) {
         try {
           console.log('\nСоздание Excel файла...')
-          const filePath = await this.exportSeason8MintToExcel(results)
+          const filePath = await this.exportSeasonBadgeMintToExcel(results)
           console.log('\nРезультаты успешно экспортированы!')
           console.log(`Путь к файлу: ${filePath}`)
         } catch (error) {
@@ -2036,7 +2036,7 @@ export class MenuSystem {
       // Показываем финальную статистику
       const endTime = Date.now()
       const totalTime = (endTime - startTime) / 1000
-      this.showSeason8MintStatistics(successCount, skippedCount, errorCount, keysWithIndex.length, totalTime)
+      this.showSeasonBadgeMintStatistics(successCount, skippedCount, errorCount, keysWithIndex.length, totalTime)
 
       console.log('\nВозврат в главное меню через 5 секунд...')
       await new Promise(resolve => setTimeout(resolve, 5000))
@@ -2053,14 +2053,22 @@ export class MenuSystem {
   /**
    * Показывает таблицу результатов минта бейджей
    */
-  private showSeason8MintTable (results: Season8MintResult[]): void {
-    console.log('\nРЕЗУЛЬТАТЫ МИНТА БЕЙДЖЕЙ ЗА 8 СЕЗОН')
+  private showSeasonBadgeMintTable (results: SeasonBadgeMintTableRow[]): void {
+    const seasonLabel = `Season ${BADGE_MINT_CONFIG.season}`
+    // Внутренняя ширина колонки поинтов: минимум 9 chars (для 'Season 9'), расширяется для двухзначных номеров
+    const seasonColInner = Math.max(9, seasonLabel.length + 1)
+    const pointsWidth = seasonColInner - 2 // -1 пробел слева, -1 пробел справа в строках данных
+
+    const headerSeason = seasonLabel.padEnd(seasonColInner - 1) // ' Season 9' структура: 1 пробел + label, padded
+    const seasonDashes = '─'.repeat(seasonColInner)
+
+    console.log(`\nРЕЗУЛЬТАТЫ МИНТА БЕЙДЖЕЙ ЗА ${BADGE_MINT_CONFIG.season} СЕЗОН`)
     console.log('='.repeat(80))
 
     // Заголовок таблицы
-    console.log('┌──────┬─────────────────────────────────────────────────────────┬─────────┬──────────────────┐')
-    console.log('│   #  │ Wallet Address                                          │ Season 8│ Mint Status      │')
-    console.log('├──────┼─────────────────────────────────────────────────────────┼─────────┼──────────────────┤')
+    console.log(`┌──────┬─────────────────────────────────────────────────────────┬${seasonDashes}┬──────────────────┐`)
+    console.log(`│   #  │ Wallet Address                                          │ ${headerSeason}│ Mint Status      │`)
+    console.log(`├──────┼─────────────────────────────────────────────────────────┼${seasonDashes}┼──────────────────┤`)
 
     // Данные таблицы
     results.forEach((result) => {
@@ -2068,12 +2076,12 @@ export class MenuSystem {
       const address = result.address.length > 50 ? result.address.substring(0, 47) + '...' : result.address
 
       // Форматируем поинты с цветовой индикацией
-      let points = 'N/A'.padStart(7)
-      if (result.season8Points !== null && result.season8Points !== undefined) {
-        points = result.season8Points.toString().padStart(7)
-        if (result.season8Points >= 84) {
+      let points = 'N/A'.padStart(pointsWidth)
+      if (result.seasonPoints !== null && result.seasonPoints !== undefined) {
+        points = result.seasonPoints.toString().padStart(pointsWidth)
+        if (result.seasonPoints >= 84) {
           points = `\x1b[32m${points}\x1b[0m` // Зеленый
-        } else if (result.season8Points >= 80) {
+        } else if (result.seasonPoints >= 80) {
           points = `\x1b[33m${points}\x1b[0m` // Желтый
         } else {
           points = `\x1b[31m${points}\x1b[0m` // Красный
@@ -2093,21 +2101,21 @@ export class MenuSystem {
       console.log(`│ ${walletNumber} │ ${address.padEnd(55)} │ ${points} │ ${status} │`)
     })
 
-    console.log('└──────┴─────────────────────────────────────────────────────────┴─────────┴──────────────────┘')
+    console.log(`└──────┴─────────────────────────────────────────────────────────┴${seasonDashes}┴──────────────────┘`)
   }
 
   /**
    * Экспортирует результаты минта бейджей в Excel файл
    */
-  private async exportSeason8MintToExcel (results: Season8MintResult[]): Promise<string> {
+  private async exportSeasonBadgeMintToExcel (results: SeasonBadgeMintTableRow[]): Promise<string> {
     const workbook = new ExcelJS.Workbook()
-    const worksheet = workbook.addWorksheet('Минт бейджей Season 8')
+    const worksheet = workbook.addWorksheet(`Минт бейджей Season ${BADGE_MINT_CONFIG.season}`)
 
     // Настройка колонок
     worksheet.columns = [
       { header: '№', key: 'number', width: 5 },
       { header: 'Адрес кошелька', key: 'address', width: 45 },
-      { header: 'Сезон 8', key: 'season8', width: 12 },
+      { header: `Сезон ${BADGE_MINT_CONFIG.season}`, key: 'seasonScore', width: 12 },
       { header: 'Статус минта', key: 'status', width: 18 },
       { header: 'TX Hash', key: 'txHash', width: 70 }
     ]
@@ -2133,38 +2141,38 @@ export class MenuSystem {
       const row = worksheet.addRow({
         number: result.walletNumber,
         address: result.address,
-        season8: result.season8Points !== null ? result.season8Points : 'N/A',
+        seasonScore: result.seasonPoints !== null ? result.seasonPoints : 'N/A',
         status: result.statusText,
         txHash: result.transactionHash || ''
       })
 
-      // Цветовая индикация для Season 8
-      const season8Cell = row.getCell('season8')
-      if (result.season8Points !== null && result.season8Points !== undefined) {
-        if (result.season8Points >= 84) {
-          season8Cell.fill = {
+      // Цветовая индикация для значения поинтов сезона
+      const seasonScoreCell = row.getCell('seasonScore')
+      if (result.seasonPoints !== null && result.seasonPoints !== undefined) {
+        if (result.seasonPoints >= 84) {
+          seasonScoreCell.fill = {
             type: 'pattern',
             pattern: 'solid',
             fgColor: { argb: 'FF90EE90' } // Светло-зеленый
           }
-          season8Cell.font = { bold: true }
-        } else if (result.season8Points >= 80) {
-          season8Cell.fill = {
+          seasonScoreCell.font = { bold: true }
+        } else if (result.seasonPoints >= 80) {
+          seasonScoreCell.fill = {
             type: 'pattern',
             pattern: 'solid',
             fgColor: { argb: 'FFFFFFE0' } // Светло-желтый
           }
-          season8Cell.font = { bold: true }
+          seasonScoreCell.font = { bold: true }
         } else {
-          season8Cell.fill = {
+          seasonScoreCell.fill = {
             type: 'pattern',
             pattern: 'solid',
             fgColor: { argb: 'FFFFB6C1' } // Светло-розовый/красный
           }
         }
-        season8Cell.alignment = { horizontal: 'center' }
+        seasonScoreCell.alignment = { horizontal: 'center' }
       } else {
-        season8Cell.alignment = { horizontal: 'center' }
+        seasonScoreCell.alignment = { horizontal: 'center' }
       }
 
       // Цветовая индикация для статуса
@@ -2217,7 +2225,7 @@ export class MenuSystem {
       .replace(/[:.]/g, '-')
       .slice(0, -5)
       .replace('T', '_')
-    const fileName = `season8_mint_${timestamp}.xlsx`
+    const fileName = `season${BADGE_MINT_CONFIG.season}_mint_${timestamp}.xlsx`
     const filePath = join(exportsDir, fileName)
 
     // Сохранение файла
@@ -2229,7 +2237,7 @@ export class MenuSystem {
   /**
    * Показывает статистику выполнения минта бейджей
    */
-  private showSeason8MintStatistics (successCount: number, skippedCount: number, errorCount: number, totalCount: number, totalTime: number): void {
+  private showSeasonBadgeMintStatistics (successCount: number, skippedCount: number, errorCount: number, totalCount: number, totalTime: number): void {
     console.log('\nФИНАЛЬНАЯ СТАТИСТИКА МИНТА БЕЙДЖЕЙ')
     console.log('='.repeat(80))
     console.log(`Всего кошельков: ${totalCount}`)
@@ -2241,7 +2249,7 @@ export class MenuSystem {
       console.log(`Процент успеха: ${((successCount / totalCount) * 100).toFixed(1)}%`)
     }
     console.log('='.repeat(80))
-    console.log('МИНТ БЕЙДЖЕЙ ЗА 8 СЕЗОН ЗАВЕРШЕН!')
+    console.log(`МИНТ БЕЙДЖЕЙ ЗА ${BADGE_MINT_CONFIG.season} СЕЗОН ЗАВЕРШЕН!`)
     console.log('='.repeat(80))
   }
 
