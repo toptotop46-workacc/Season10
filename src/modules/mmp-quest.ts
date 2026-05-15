@@ -44,6 +44,11 @@ import {
 } from '../mmp-api/index.js'
 import { createMmpClientWithProxy } from './mmp-proxy.js'
 import { performMmpWild } from './mmp-wild.js'
+import {
+  checkMmpPortalProgress,
+  MMP_QUEST_DAPP_ID,
+  type MmpPortalQuestProgress
+} from './mmp-portal-check.js'
 
 // ============================================================
 // CONSTANTS
@@ -342,7 +347,59 @@ export async function performMmpQuest (privateKey: `0x${string}`): Promise<MmpQu
     const wallet = account.address
     logger.info(`MMP Quest: запуск для ${wallet}`)
 
-    // Проверим on-chain состояние ферм заранее — если квест уже выполнен, можно скипать.
+    // ----------------------------------------------------------
+    // 0) PORTAL GATE — авторитетная проверка прогресса квеста
+    // ----------------------------------------------------------
+    // На портале счётчик инкрементируется на КАЖДЫЙ on-chain deposit в Corn
+    // Farm. Если кошелёк уже отправлял deposit (completed≥1), повторный
+    // запуск модуля создал бы лишний deposit → 2/1, 4/1 и т.д.
+    //
+    // Поэтому проверяем portal ПЕРВЫМ:
+    //   - 0/1            → выполняем квест
+    //   - ≥1/1 или isDone → skip
+    //   - dapp не найден → skip (квест не активен на этой неделе)
+    //   - portal лежит (все retry упали) → fail-fast, чтобы НЕ повторно
+    //     стейкать «вслепую». executor подхватит этот кошелёк позже.
+    let portalProgress: MmpPortalQuestProgress
+    try {
+      portalProgress = await checkMmpPortalProgress(wallet)
+    } catch (e) {
+      const msg = `Portal-check провалился: ${(e as Error).message}`
+      logger.error(msg)
+      return { success: false, walletAddress: wallet, error: msg, message: msg }
+    }
+
+    logger.info(
+      `Portal ${MMP_QUEST_DAPP_ID}: completed=${portalProgress.completed}/${portalProgress.required} ` +
+      `isDone=${portalProgress.isDone} found=${portalProgress.found}`
+    )
+
+    if (!portalProgress.found) {
+      const msg = `Quest ${MMP_QUEST_DAPP_ID} не найден в portal — возможно неактивен`
+      logger.warn(msg)
+      return {
+        success: true,
+        walletAddress: wallet,
+        skipped: true,
+        reason: msg,
+        message: msg
+      }
+    }
+
+    if (portalProgress.isDone || portalProgress.completed >= portalProgress.required) {
+      const msg = `MMP quest уже выполнен на portal: ${portalProgress.completed}/${portalProgress.required} (isDone=${portalProgress.isDone})`
+      logger.success(msg)
+      return {
+        success: true,
+        walletAddress: wallet,
+        skipped: true,
+        reason: msg,
+        message: msg
+      }
+    }
+
+    // Проверим on-chain состояние ферм — дополнительная защита на случай
+    // рассинхронизации portal-индексера и реального чейна.
     const tomatoState = await readSeedFarmState(wallet, FARM_TOMATO, TOMATO_ADDRESS)
     const cornState = await readSeedFarmState(wallet, FARM_CORN, CORN_ADDRESS)
     const tomatoTargetRaw = parseUnits(TARGET_TOMATO.toString(), 18)
@@ -353,7 +410,7 @@ export async function performMmpQuest (privateKey: `0x${string}`): Promise<MmpQu
 
     const cornAlreadyDone = cornState.stakedAmount >= cornTargetRaw
     if (cornAlreadyDone) {
-      const msg = `Квест уже выполнен: staked ${formatUnits(cornState.stakedAmount, 18)} CORNSEED ≥ ${TARGET_CORN}`
+      const msg = `Квест уже выполнен on-chain: staked ${formatUnits(cornState.stakedAmount, 18)} CORNSEED ≥ ${TARGET_CORN} (portal ещё не обновился: ${portalProgress.completed}/${portalProgress.required})`
       logger.info(msg)
       return {
         success: true,

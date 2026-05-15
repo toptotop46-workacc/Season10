@@ -3,6 +3,11 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { rpcManager, soneiumChain } from '../rpc-manager.js'
 import { safeWriteContract } from '../transaction-utils.js'
 import { logger } from '../logger.js'
+import {
+  checkMmpPortalProgress,
+  MMP_QUEST_DAPP_ID,
+  type MmpPortalQuestProgress
+} from './mmp-portal-check.js'
 
 /**
  * Контракты Morning Moon Pocket (Soneium production).
@@ -234,6 +239,47 @@ export async function performMmpFarmPlant (privateKey: `0x${string}`): Promise<{
 
     const farmConfig = MMP_CONTRACTS[FARM_KIND]
     logger.info(`MMP-Farm: посадка ${farmConfig.label} семян для ${account.address}`)
+
+    // ----------------------------------------------------------
+    // PORTAL GATE — авторитетная проверка прогресса квеста.
+    // На портале counter увеличивается с каждым deposit в Corn Farm.
+    // Если completed ≥ required → не делаем второй deposit (он засорит
+    // статистику пользователя 2/1, 4/1 и не даст никаких бонусов).
+    // ----------------------------------------------------------
+    let portalProgress: MmpPortalQuestProgress
+    try {
+      portalProgress = await checkMmpPortalProgress(account.address)
+    } catch (e) {
+      const msg = `Portal-check провалился: ${(e as Error).message}`
+      logger.error(msg)
+      return { success: false, walletAddress: account.address, error: msg, message: msg }
+    }
+    logger.info(
+      `Portal ${MMP_QUEST_DAPP_ID}: completed=${portalProgress.completed}/${portalProgress.required} ` +
+      `isDone=${portalProgress.isDone} found=${portalProgress.found}`
+    )
+    if (!portalProgress.found) {
+      const msg = `Quest ${MMP_QUEST_DAPP_ID} не найден в portal — возможно неактивен`
+      logger.warn(msg)
+      return {
+        success: true,
+        walletAddress: account.address,
+        skipped: true,
+        reason: msg,
+        message: msg
+      }
+    }
+    if (portalProgress.isDone || portalProgress.completed >= portalProgress.required) {
+      const msg = `MMP quest уже выполнен на portal: ${portalProgress.completed}/${portalProgress.required} (isDone=${portalProgress.isDone})`
+      logger.success(msg)
+      return {
+        success: true,
+        walletAddress: account.address,
+        skipped: true,
+        reason: msg,
+        message: msg
+      }
+    }
 
     const state = await readFarmState(account.address, farmConfig)
     logFarmState(state, account.address)
