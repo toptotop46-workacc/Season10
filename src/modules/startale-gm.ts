@@ -7,7 +7,8 @@
  *  3. Portal mapping → SA address (если нет → skipped).
  *  4. eth_getCode(SA) — должен быть deployed (если нет → skipped).
  *  5. On-chain DailyCheckIn.hasCheckedInToday(SA) → если true → skipped.
- *  6. Portal bonus-dapp → quests[0] (если 10/10 или not found → skipped).
+ *  6. Portal bonus-dapp → quests[0] (ИНФОРМАТИВНО, не блокирует: 10/10 и not-found
+ *     не скипают, errors → warn; GM делается всегда когда on-chain позволяет).
  *  7. Sleep 0.4-1.5s (anti-burst).
  *  8. Patchright Chromium launch с tempProfile + прокси, EIP-1193 wallet inject,
  *     click "Send GM back" на app.startale.com. Если Connect-кнопка не появилась
@@ -1619,7 +1620,9 @@ function getDefaultDeps (): Required<StartaleGmDeps> {
  *  3. Portal mapping → SA address (если нет → skipped).
  *  4. eth_getCode(SA) — должен быть deployed (если нет → skipped).
  *  5. On-chain DailyCheckIn.hasCheckedInToday(SA) → если true → skipped.
- *  6. Portal bonus-dapp → quests[0] (если 10/10 или not found → skipped).
+ *  6. Portal bonus-dapp → quests[0] (ИНФОРМАТИВНО, не блокирует: 10/10 и not-found
+ *     не скипают, errors → warn; GM делается всегда когда on-chain позволяет.
+ *     Это позволяет модулю работать на смене сезона без правки кода).
  *  7. Sleep 0.4-1.5s (anti-burst).
  *  8. Patchright Chromium launch с tempProfile + прокси, EIP-1193 inject, click "Send GM back".
  *     Retry до BROWSER_FLOW_MAX_ATTEMPTS попыток с новым случайным прокси
@@ -1687,22 +1690,41 @@ export async function performStartaleGm (
       }
     }
 
-    // 3. Portal quest progress (с ротацией прокси per retry)
-    const portal = await d.checkPortalProgress(httpFactory, eoa)
-    if (!portal.found) {
-      return {
-        success: true, walletAddress: eoa, smartAccountAddress: saAddress, skipped: true,
-        reason: `Quest ${QUEST_DAPP_ID} not active in current week`
+    // 3. Portal quest progress (с ротацией прокси per retry).
+    //
+    // ВАЖНО: portal-проверка ИНФОРМАТИВНАЯ, не блокирующая. Никакие её
+    // результаты больше не возвращают `skipped`. Причины:
+    //
+    //   1. 10/10 (`portal.isDone || completed >= required`) — Startale
+    //      platform начисляет поинты за ежедневный GM ДАЖЕ после того как
+    //      недельный квест полностью выполнен.
+    //   2. not-found (квест отсутствует в bonus-dapp списке) — это
+    //      штатная ситуация в межсезонье / при смене QUEST_DAPP_ID
+    //      (`startale_10` → `startale_11` и т.д.). On-chain контракт
+    //      DailyCheckIn (0x0B9f...) работает независимо от сезонов и
+    //      продолжает начислять поинты. Блокировать GM из-за того, что
+    //      portal перестал отдавать `startale_10`, — означало бы выключить
+    //      модуль на смене сезона.
+    //   3. portal-API недоступен / Cloudflare блок / network error — это
+    //      отдельная проблема прокси-инфраструктуры, не должна влиять на
+    //      основное действие (GM). Логируем warning и продолжаем.
+    //
+    // Защита от дабл-GM в один UTC-день обеспечивается ВЫШЕ on-chain через
+    // DailyCheckIn.hasCheckedInToday(SA) — контракт реверитит
+    // AlreadyCheckedInToday() при повторе, так что дубликат технически
+    // невозможен.
+    let portal: QuestProgress = { found: false, isDone: false, completed: 0, required: 0 }
+    try {
+      portal = await d.checkPortalProgress(httpFactory, eoa)
+      if (!portal.found) {
+        logger.info(`[Startale GM] quest "${QUEST_DAPP_ID}" не найден в bonus-dapp (возможно, межсезонье или смена сезона) — GM всё равно делаем (поинты начисляются on-chain)`)
+      } else {
+        logger.info(`[Startale GM] portal progress: ${portal.completed}/${portal.required} (10/10 skip отключён — GM даёт поинты ежедневно)`)
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.warn(`[Startale GM] portal-проверка прогресса упала: ${msg} → продолжаю без неё (главный гард — on-chain hasCheckedInToday уже пройден)`)
     }
-    if (portal.isDone || portal.completed >= portal.required) {
-      const reason = `GM quest already ${portal.completed}/${portal.required}`
-      logger.info(`[Startale GM] ${reason} → skip`)
-      return {
-        success: true, walletAddress: eoa, smartAccountAddress: saAddress, skipped: true, reason
-      }
-    }
-    logger.info(`[Startale GM] portal progress: ${portal.completed}/${portal.required}`)
 
     // 4. Anti-burst pause
     await sleep(randomBetween(PRE_BROWSER_PAUSE_MIN_MS, PRE_BROWSER_PAUSE_MAX_MS))
@@ -1763,7 +1785,11 @@ export async function performStartaleGm (
       success: true,
       walletAddress: eoa,
       smartAccountAddress: saAddress,
-      message: `GM sent (${portal.completed + 1}/${portal.required})`
+      message: !portal.found
+        ? 'GM sent (daily, no active quest)'
+        : portal.completed >= portal.required
+          ? 'GM sent (daily, beyond quest)'
+          : `GM sent (${portal.completed + 1}/${portal.required})`
     }
   } catch (error) {
     const msg = firstLine(error instanceof Error ? error.message : 'Неизвестная ошибка')

@@ -2,6 +2,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { TransactionChecker } from './modules/transaction-checker.js'
 import { logger } from './logger.js'
 import { GasChecker } from './gas-checker.js'
+import { GM_IGNORE_POINTS_LIMIT } from './season-config.js'
 
 // Импорт всех модулей
 import { performLiquidityManagement as performAaveLiquidity } from './modules/aave.js'
@@ -100,8 +101,8 @@ export class ParallelExecutor {
   private iteration: number = 1
   private moduleOffset: number = 0 // Смещение для циклического перебора модулей
 
-  // Список активных кошельков для текущей итерации
-  private currentIterationWallets: { privateKey: `0x${string}`, address: string }[] = []
+  // Список кошельков для текущей итерации (isCompleted=true → только GM модуль)
+  private currentIterationWallets: { privateKey: `0x${string}`, address: string, isCompleted: boolean }[] = []
 
   // Отслеживание ежедневных транзакций для streak
   private lastTransactionDates: Map<string, string> = new Map() // address -> date string (YYYY-MM-DD)
@@ -304,55 +305,67 @@ export class ParallelExecutor {
   /**
    * Получает кошельки, которым нужен streak сегодня
    */
-  private getWalletsNeedingStreakToday (wallets: { privateKey: `0x${string}`, address: string }[]): { privateKey: `0x${string}`, address: string }[] {
+  private getWalletsNeedingStreakToday<T extends { address: string }> (wallets: T[]): T[] {
     return wallets.filter(w => !this.hasTransactedToday(w.address))
   }
 
   /**
-   * Выбирает активные кошельки для текущей итерации с проверкой поинтов
-   * Продолжает проверку батчами, пока не найдет нужное количество активных кошельков
+   * Выбирает кошельки для текущей итерации с проверкой поинтов.
+   *
+   * Если GM_IGNORE_POINTS_LIMIT=true:
+   *   — active-кошельки (score < 81) → isCompleted=false → обычная ротация модулей
+   *   — completed-кошельки (score >= 81) → isCompleted=true → принудительно Startale GM
+   *   — все вместе попадают в итерацию
+   *
+   * Если GM_IGNORE_POINTS_LIMIT=false:
+   *   — старое поведение: completed-кошельки полностью исключаются
    */
   private async selectRandomWalletsForIteration (threadCount: number): Promise<void> {
     try {
-      // Если есть предвыбранные кошельки, используем их
+      // Если есть предвыбранные кошельки, используем их (isCompleted=false — ручной режим)
       if (this.preselectedWallets && this.preselectedWallets.length > 0) {
         const actualThreadCount = Math.min(threadCount, this.preselectedWallets.length)
+        const withFlag = this.preselectedWallets.map(w => ({ ...w, isCompleted: false }))
 
-        const walletsNeedingStreak = this.getWalletsNeedingStreakToday(this.preselectedWallets)
+        const walletsNeedingStreak = this.getWalletsNeedingStreakToday(withFlag)
 
         if (walletsNeedingStreak.length > 0) {
           const priorityCount = Math.min(actualThreadCount, walletsNeedingStreak.length)
           this.currentIterationWallets = walletsNeedingStreak.slice(0, priorityCount)
 
           if (priorityCount < actualThreadCount) {
-            const remaining = this.preselectedWallets
+            const remaining = withFlag
               .filter(w => !walletsNeedingStreak.includes(w))
               .slice(0, actualThreadCount - priorityCount)
             this.currentIterationWallets.push(...remaining)
           }
         } else {
-          this.currentIterationWallets = this.preselectedWallets.slice(0, actualThreadCount)
+          this.currentIterationWallets = withFlag.slice(0, actualThreadCount)
         }
         return
       }
 
-      // Иначе используем автоматический выбор активных кошельков
-      // 1. Получаем все приватные ключи
+      // Автоматический выбор кошельков
       const allPrivateKeys = await this.getAllPrivateKeys()
       const allAddresses = allPrivateKeys.map(pk => privateKeyToAccount(pk).address)
 
-      // 2. Перемешиваем все кошельки для случайного выбора
+      // Перемешиваем все кошельки для случайного выбора
       const shuffled = [...allAddresses].sort(() => Math.random() - 0.5)
 
-      // 3. Проверяем кошельки батчами до нахождения нужного количества активных
+      // Проверяем кошельки батчами до нахождения нужного количества
       const batchSize = threadCount * this.WALLET_SELECTION_CONFIG.batchSizeMultiplier
       const allActiveWallets: string[] = []
       const allCompletedWallets: string[] = []
       let checkedCount = 0
       let attempt = 0
 
+      // Определяем целевое количество: при GM_IGNORE_POINTS_LIMIT ищем active+completed
+      const needTotal = GM_IGNORE_POINTS_LIMIT
+
       while (
-        allActiveWallets.length < threadCount &&
+        (needTotal
+          ? (allActiveWallets.length + allCompletedWallets.length) < threadCount
+          : allActiveWallets.length < threadCount) &&
         attempt < this.WALLET_SELECTION_CONFIG.maxCheckAttempts &&
         checkedCount < shuffled.length
       ) {
@@ -372,35 +385,48 @@ export class ParallelExecutor {
         checkedCount += walletsToCheck.length
       }
 
-      if (allActiveWallets.length === 0) {
+      // Формируем финальный список с учётом флага
+      type WalletEntry = { privateKey: `0x${string}`, address: string, isCompleted: boolean }
+      const candidateWallets: WalletEntry[] = []
+
+      // Добавляем active-кошельки
+      const shuffledActive = [...allActiveWallets].sort(() => Math.random() - 0.5)
+      for (const addr of shuffledActive) {
+        const pk = allPrivateKeys.find(k => privateKeyToAccount(k).address === addr)!
+        candidateWallets.push({ privateKey: pk, address: addr, isCompleted: false })
+      }
+
+      // Добавляем completed-кошельки если GM_IGNORE_POINTS_LIMIT=true
+      if (GM_IGNORE_POINTS_LIMIT && allCompletedWallets.length > 0) {
+        const shuffledCompleted = [...allCompletedWallets].sort(() => Math.random() - 0.5)
+        for (const addr of shuffledCompleted) {
+          const pk = allPrivateKeys.find(k => privateKeyToAccount(k).address === addr)!
+          candidateWallets.push({ privateKey: pk, address: addr, isCompleted: true })
+        }
+      }
+
+      if (candidateWallets.length === 0) {
         this.currentIterationWallets = []
         return
       }
 
-      const actualThreadCount = Math.min(threadCount, allActiveWallets.length)
+      const actualThreadCount = Math.min(threadCount, candidateWallets.length)
 
-      // Перемешиваем и выбираем активные кошельки
-      const shuffledActive = [...allActiveWallets].sort(() => Math.random() - 0.5).slice(0, actualThreadCount)
-      const activeWalletsWithKeys = shuffledActive.map(addr => {
-        const pk = allPrivateKeys.find(k => privateKeyToAccount(k).address === addr)!
-        return { privateKey: pk, address: addr }
-      })
-
-      // 6. Приоритет кошелькам без транзакций сегодня
-      const walletsNeedingStreak = this.getWalletsNeedingStreakToday(activeWalletsWithKeys)
+      // Приоритет кошелькам без транзакций сегодня
+      const walletsNeedingStreak = this.getWalletsNeedingStreakToday(candidateWallets)
 
       if (walletsNeedingStreak.length > 0) {
         const priorityCount = Math.min(actualThreadCount, walletsNeedingStreak.length)
         this.currentIterationWallets = walletsNeedingStreak.slice(0, priorityCount)
 
         if (priorityCount < actualThreadCount) {
-          const remaining = activeWalletsWithKeys
+          const remaining = candidateWallets
             .filter(w => !walletsNeedingStreak.includes(w))
             .slice(0, actualThreadCount - priorityCount)
           this.currentIterationWallets.push(...remaining)
         }
       } else {
-        this.currentIterationWallets = activeWalletsWithKeys.slice(0, actualThreadCount)
+        this.currentIterationWallets = candidateWallets.slice(0, actualThreadCount)
       }
 
     } catch (error) {
@@ -410,7 +436,8 @@ export class ParallelExecutor {
       const randomKeys = allPrivateKeys.slice(0, threadCount)
       this.currentIterationWallets = randomKeys.map(key => ({
         privateKey: key,
-        address: privateKeyToAccount(key).address
+        address: privateKeyToAccount(key).address,
+        isCompleted: false
       }))
     }
   }
@@ -546,16 +573,18 @@ export class ParallelExecutor {
 
     try {
       // Получаем кошелек с приоритетом неактивных
-      const privateKey = await this.selectWalletWithPriority()
+      const { privateKey, isCompleted } = await this.selectWalletWithPriority()
 
       // Создаем account для получения адреса
       const account = privateKeyToAccount(privateKey)
 
-      const module = this.getUniqueModule(threadId)
+      // Выбираем модуль: для completed-кошельков принудительно Startale GM
+      const module = isCompleted
+        ? this.modules.find(m => m.name === 'Startale GM')!
+        : this.getUniqueModule(threadId)
 
       // Специальная обработка для Jumper модуля (rate limit protection)
       if (module.name === 'Jumper') {
-        // Убираем техническую информацию - задержка rate limit
         await new Promise(resolve => setTimeout(resolve, 2000)) // 2 секунды задержки
       }
 
@@ -600,31 +629,29 @@ export class ParallelExecutor {
   }
 
   /**
-   * Выбирает кошелек из предварительно проверенного списка для текущей итерации
-   * Использует циклический перебор для равномерного распределения нагрузки
+   * Выбирает кошелек из предварительно проверенного списка для текущей итерации.
+   * Возвращает { privateKey, isCompleted } — isCompleted=true означает
+   * что для этого кошелька нужно форсировать Startale GM.
    */
-  private async selectWalletWithPriority (recursionDepth: number = 0): Promise<`0x${string}`> {
+  private async selectWalletWithPriority (recursionDepth: number = 0): Promise<{ privateKey: `0x${string}`, isCompleted: boolean }> {
     try {
       if (recursionDepth > 5) {
-        return await this.getRandomPrivateKey()
+        return { privateKey: await this.getRandomPrivateKey(), isCompleted: false }
       }
 
       if (this.currentIterationWallets.length === 0) {
-        return await this.getRandomPrivateKey()
+        return { privateKey: await this.getRandomPrivateKey(), isCompleted: false }
       }
 
-      // Используем циклический перебор вместо случайного выбора
-      // Это обеспечивает равномерное распределение нагрузки между проверенными активными кошельками
+      // Циклический перебор: берём первый и удаляем из списка
       const selectedWallet = this.currentIterationWallets[0]!
-
-      // Удаляем выбранный кошелек из списка, чтобы избежать повторного выбора
       this.currentIterationWallets.shift()
 
-      return selectedWallet.privateKey
+      return { privateKey: selectedWallet.privateKey, isCompleted: selectedWallet.isCompleted }
 
     } catch (error) {
       logger.error('Ошибка при выборе кошелька', error)
-      return await this.getRandomPrivateKey()
+      return { privateKey: await this.getRandomPrivateKey(), isCompleted: false }
     }
   }
 
