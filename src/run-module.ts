@@ -196,7 +196,7 @@ const modules: Record<string, Module> = {
   },
   'startale-gm': {
     name: 'Startale GM',
-    description: 'Ежедневный GM на Startale (startale_10/quests[0]): UserOp через Smart Account (ERC-7579 Nexus) с Startale paymaster',
+    description: 'Ежедневный GM на Startale (startale_10/quests[0]): прямой checkIn() от EOA (стоп при 10/10 в сезоне)',
     execute: performStartaleGm
   }
 }
