@@ -573,15 +573,13 @@ export class ParallelExecutor {
 
     try {
       // Получаем кошелек с приоритетом неактивных
-      const { privateKey, isCompleted } = await this.selectWalletWithPriority()
+      const { privateKey } = await this.selectWalletWithPriority()
 
       // Создаем account для получения адреса
       const account = privateKeyToAccount(privateKey)
 
-      // Выбираем модуль: для completed-кошельков принудительно Startale GM
-      const module = isCompleted
-        ? this.modules.find(m => m.name === 'Startale GM')!
-        : this.getUniqueModule(threadId)
+      // Выбираем модуль обычной ротацией (GM раздаётся как любой другой модуль)
+      const module = this.getUniqueModule(threadId)
 
       // Специальная обработка для Jumper модуля (rate limit protection)
       if (module.name === 'Jumper') {

@@ -27,7 +27,7 @@ export const POINTS_LIMIT_SEASON = 81
  * Если `false` — старое поведение: completed-кошельки полностью
  * исключаются из работы.
  */
-export const GM_IGNORE_POINTS_LIMIT = true
+export const GM_IGNORE_POINTS_LIMIT = false
 
 /** Минимальный процент от баланса ETH для свапа в USDC.e (через Jumper). Дробные значения допустимы, например 0.1 = 0.1%, 1 = 1%, 15 = 15%. */
 export const LIQUIDITY_SWAP_PERCENT_MIN = 1.1
